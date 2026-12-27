@@ -1,0 +1,8 @@
+# Personal settings and presets
+ikemen_go_quick_launch.json
+ikemen_go_quick_launch.json.bak
+
+# Python and PyInstaller
+__pycache__/
+build/
+dist/

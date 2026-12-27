@@ -1,0 +1,87 @@
+name: Nightly build
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+# Builds wait for each other, because canceling one halfway could leave no release
+concurrency:
+  group: nightly
+  cancel-in-progress: false
+
+jobs:
+  nightly:
+    runs-on: windows-latest
+
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install build dependency
+        run: python -m pip install "pyinstaller>=6,<7"
+
+      - name: Set version to the build date
+        shell: python
+        run: |
+          import datetime, os
+          version = datetime.datetime.now(datetime.timezone.utc).strftime("%Y.%m.%d")
+          with open("ikemen_go_quick_launch.pyw", encoding="utf-8", newline="") as f:
+              text = f.read()
+          assert text.count('VERSION = "dev"') == 1
+          with open("ikemen_go_quick_launch.pyw", "w", encoding="utf-8", newline="") as f:
+              f.write(text.replace('VERSION = "dev"', f'VERSION = "{version}"'))
+          with open(os.environ["GITHUB_ENV"], "a") as f:
+              f.write(f"VERSION={version}\n")
+
+      - name: Check syntax
+        run: python -m py_compile ikemen_go_quick_launch.pyw
+
+      - name: Build Windows executable
+        run: pyinstaller --noconfirm --clean ikemen_go_quick_launch.spec
+
+      # The default screen can be too small for the whole window
+      - name: Use a bigger screen
+        continue-on-error: true
+        shell: powershell
+        run: Set-DisplayResolution -Width 1920 -Height 1080 -Force
+
+      # A failed screenshot shouldn't stop the release
+      - name: Take README screenshot
+        continue-on-error: true
+        timeout-minutes: 3
+        run: |
+          python -m pip install pillow
+          python .github/screenshot.py "C:\Ikemen GO" screenshot.png
+
+      - name: Replace rolling nightly release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # Remove a draft left by a failed run
+          gh release delete next --yes 2>$null
+          $notes = "Download one of these. The easiest place for it is your Ikemen GO folder:`n`n" +
+                   "- ``ikemen_go_quick_launch.exe``: Windows, no Python needed`n" +
+                   "- ``ikemen_go_quick_launch.pyw``: needs Python 3.10 or newer`n`n" +
+                   "Built from commit $env:GITHUB_SHA"
+          # Keep the last screenshot if there's no new one
+          if (-not (Test-Path screenshot.png)) { gh release download latest --pattern screenshot.png 2>$null }
+          $files = @("dist/ikemen_go_quick_launch.exe", "ikemen_go_quick_launch.pyw")
+          if (Test-Path screenshot.png) { $files += "screenshot.png" }
+          # Uploaded as a draft first, so a failed upload keeps the old release
+          gh release create next @files `
+            --draft --target $env:GITHUB_SHA --title "Version $env:VERSION (nightly build)" --notes $notes
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          # Recreated (not edited) so the release date matches this build
+          gh release delete latest --yes --cleanup-tag 2>$null
+          gh release edit next --tag latest --target $env:GITHUB_SHA --draft=false --latest
